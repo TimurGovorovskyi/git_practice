@@ -1,7 +1,28 @@
+import sqlite3
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-app = FastAPI()
+DB_NAME = "users.db"
+
+def init_db():
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL,
+                email TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+app = FastAPI(lifespan=lifespan)
 
 class UserCreate(BaseModel):
     username: str
@@ -10,25 +31,34 @@ class UserCreate(BaseModel):
 class User(UserCreate):
     id: int
 
-users: list[User] = [
-    User(id=1, username="alex", email="alex@example.com"),
-    User(id=2, username="maria", email="maria@example.com"),
-]
-
 @app.get("/users", response_model=list[User])
 def get_users():
-    return users
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, username, email FROM users")
+        rows = cursor.fetchall()
+        return [User(id=row["id"], username=row["username"], email=row["email"]) for row in rows]
 
 @app.get("/users/{user_id}", response_model=User)
 def get_user(user_id: int):
-    for user in users:
-        if user.id == user_id:
-            return user
-    raise HTTPException(status_code=404, detail="Користувача не знайдено")
+    with sqlite3.connect(DB_NAME) as conn:
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, username, email FROM users WHERE id = ?", (user_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Користувача не знайдено")
+        return User(id=row["id"], username=row["username"], email=row["email"])
 
 @app.post("/create_user", response_model=User)
 def create_user(user_data: UserCreate):
-    new_id = users[-1].id + 1 if users else 1
-    new_user = User(id=new_id, username=user_data.username, email=user_data.email)
-    users.append(new_user)
-    return new_user
+    with sqlite3.connect(DB_NAME) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO users (username, email) VALUES (?, ?)",
+            (user_data.username, user_data.email)
+        )
+        conn.commit()
+        new_id = cursor.lastrowid
+        return User(id=new_id, username=user_data.username, email=user_data.email)
